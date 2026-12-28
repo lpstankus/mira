@@ -1,0 +1,44 @@
+#!/usr/bin/env bash
+# Runs the prebuilt personal reviewer. State and credentials live outside the checkout.
+set -euo pipefail
+umask 077
+state=${MIRA_STATE:-"$HOME/.local/share/mira-personal"}
+image=${MIRA_IMAGE:-mira-personal:local}
+name=mira-personal
+mkdir -p "$state"/{codex,indexes}
+common=(--user "$(id -u):$(id -g)" --read-only --cap-drop ALL
+        --security-opt no-new-privileges --tmpfs /tmp:rw,mode=1777,size=256m
+        --env HOME=/tmp --env CODEX_HOME=/codex --volume "$state/codex:/codex")
+case ${1:-} in
+  login)
+    exec docker run --rm -it "${common[@]}" --entrypoint codex "$image" login --device-auth
+    ;;
+  status)
+    docker inspect --format '{{.State.Status}}' "$name"
+    exec curl -fsS http://127.0.0.1:8742/health
+    ;;
+  stop)
+    docker stop "$name"
+    docker rm "$name"
+    ;;
+  start)
+    for file in github.env github.pem mira.yaml codex/auth.json; do
+      if [[ ! -s "$state/$file" ]]; then
+        echo "Missing $state/$file. See deploy/personal/README.md." >&2
+        exit 1
+      fi
+    done
+    # Validate both IDs before starting a restarting service.
+    grep -Eq '^MIRA_GITHUB_AUTHOR_ID=[1-9][0-9]*$' "$state/github.env"
+    grep -Eq '^MIRA_GITHUB_APP_ID=[1-9][0-9]*$' "$state/github.env"
+    docker run --rm "${common[@]}" --entrypoint codex "$image" login status
+    exec docker run -d --name "$name" --init --restart unless-stopped "${common[@]}" \
+      --log-opt max-size=10m --log-opt max-file=3 --publish 127.0.0.1:8742:8000 \
+      --env-file "$state/github.env" --env MIRA_INDEX_DIR=/data/indexes \
+      --env MIRA_GITHUB_PRIVATE_KEY=@/config/github.pem --env MIRA_GITHUB_POLL_SECONDS=120 \
+      --volume "$state/github.pem:/config/github.pem:ro" \
+      --volume "$state/mira.yaml:/config/mira.yaml:ro" \
+      --volume "$state/indexes:/data/indexes" "$image" --config /config/mira.yaml
+    ;;
+  *) echo "Usage: $0 {login|start|status|stop}" >&2; exit 2 ;;
+esac

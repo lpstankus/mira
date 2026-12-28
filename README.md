@@ -1,3 +1,5 @@
+> For the personal Codex deployment, see [outbound GitHub polling and author restrictions](deploy/personal/README.md).
+
 <p align="center">
   <img src=".github/assets/logo.png" alt="Mira logo" width="120" />
 </p>
