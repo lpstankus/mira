@@ -233,3 +233,46 @@ async def test_index_reuses_pinned_revision_and_recovers_from_failure(monkeypatc
     assert index.await_count == 3
     assert index.await_args.kwargs["branch"] == "new"
     db.close()
+
+
+async def test_poll_server_starts_once_and_shuts_down_cleanly(monkeypatch):
+    import asyncio
+
+    from httpx import ASGITransport
+
+    from mira.platforms.server import create_app
+    from mira.security import poller as vulnerabilities
+
+    started = asyncio.Event()
+    stopped = asyncio.Event()
+    errors = []
+
+    async def worker(auth, bot, interval):
+        assert interval == 120
+        started.set()
+        try:
+            await asyncio.Event().wait()
+        finally:
+            stopped.set()
+
+    monkeypatch.setattr(poll, "run_forever", worker)
+    monkeypatch.setattr(webhook, "_reconcile_repo_statuses", lambda: None)
+    monkeypatch.setattr(vulnerabilities, "run_forever", asyncio.Event().wait)
+    server = create_app(app_auth=AsyncMock(), github_poll_seconds=120)
+    loop = asyncio.get_running_loop()
+    previous = loop.get_exception_handler()
+    loop.set_exception_handler(lambda loop, context: errors.append(context))
+    try:
+        async with server.router.lifespan_context(server):
+            await asyncio.wait_for(started.wait(), 2)
+            async with httpx.AsyncClient(
+                transport=ASGITransport(app=server), base_url="http://test"
+            ) as client:
+                for path in ("/webhook", "/github/webhook"):
+                    assert (await client.post(path, json={})).status_code == 404
+        await asyncio.sleep(0)
+        await asyncio.sleep(0)
+        assert stopped.is_set()
+        assert not errors
+    finally:
+        loop.set_exception_handler(previous)
