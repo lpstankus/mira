@@ -19,7 +19,7 @@ case ${1:-} in
     ;;
   stop)
     # Leave an active review time to close its GitHub check.
-    docker stop --time 30 "$name"
+    docker stop -t 30 "$name"
     docker rm "$name"
     ;;
   funnel)
