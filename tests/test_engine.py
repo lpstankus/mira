@@ -3598,3 +3598,20 @@ class TestOpenThreadKeyIssues:
             is_outdated=True,
         )
         assert _with_open_thread_issues([], [outdated]) == []
+
+
+async def test_separate_critique_model_filters_unverified_draft(mock_llm, sample_diff_text):
+    config = MiraConfig()
+    config.llm.provider = "codex-cli"
+    config.llm.model = "reviewer"
+    config.llm.critique_model = "verifier"
+    config.review.security_pass = False
+    engine = ReviewEngine(config=config, llm=mock_llm)
+    assert engine.critique_llm.config.model == "verifier"
+    assert engine.indexing_llm is mock_llm
+    assert config.llm.model == "reviewer"
+    verifier = AsyncMock(return_value='{"verdicts":[{"index":0,"evidence":"unsupported"}]}')
+    engine.critique_llm.complete_with_tools = verifier
+    result = await engine.review_diff(sample_diff_text)
+    verifier.assert_awaited_once()
+    assert not result.comments

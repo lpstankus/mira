@@ -611,6 +611,13 @@ class ReviewEngine:
         self.llm = llm
         self.indexing_llm = indexing_llm or llm
         self.security_llm = security_llm or llm
+        self.critique_llm = self.indexing_llm
+        if config.llm.critique_model and config.review.self_critique:
+            from mira.llm import create_llm
+
+            self.critique_llm = create_llm(
+                config.llm.model_copy(update={"model": config.llm.critique_model})
+            )
         self.provider = provider
         self.bot_name = bot_name
         self.dry_run = dry_run
@@ -2440,7 +2447,7 @@ class ReviewEngine:
                     critique_candidates,
                     learned_rules=learned_rules or None,
                     custom_rules=custom_rules or None,
-                    indexing_llm=self.indexing_llm,
+                    indexing_llm=self.critique_llm,
                     diff_files=critique_files,
                     audit=audit,
                     held_back=held_back,

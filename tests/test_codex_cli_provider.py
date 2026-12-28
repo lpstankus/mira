@@ -248,3 +248,26 @@ class TestCodexCLIProvider:
 
         assert msg == {"content": "", "tool_calls": []}
         provider._run_codex.assert_not_awaited()
+
+
+def test_dedicated_codex_home_keeps_rotated_credentials_and_disables_shell(tmp_path):
+    login = tmp_path / "login"
+    login.mkdir()
+    (login / "auth.json").write_text("{}")
+    provider = CodexCLIProvider(
+        LLMConfig(provider="codex-cli", codex_home=str(login), codex_persistent_home=True)
+    )
+    assert provider._prepare_codex_home(str(tmp_path)) == str(login)
+    cmd = provider._command("out")
+    assert "shell_tool" in cmd and "unified_exec" in cmd
+    assert 'web_search="disabled"' in cmd
+
+
+def test_repo_cannot_enable_persistent_auth_or_change_verifier(tmp_path):
+    from mira.config import load_config
+
+    config = tmp_path / ".mira.yaml"
+    config.write_text("llm:\n  codex_persistent_home: true\n  critique_model: other\n")
+    cfg = load_config(config, use_dashboard=False)
+    assert not cfg.llm.codex_persistent_home
+    assert cfg.llm.critique_model is None

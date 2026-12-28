@@ -79,14 +79,18 @@ class CodexCLIProvider:
         return env
 
     def _prepare_codex_home(self, invocation_root: str) -> str:
-        """Create writable ephemeral Codex state containing only OAuth auth."""
+        """Use a dedicated CLI login when configured, otherwise copy only auth."""
         destination = Path(invocation_root) / "codex-home"
         destination.mkdir(parents=True, mode=0o700)
         source_home = self.config.codex_home or os.environ.get("CODEX_HOME")
+        if self.config.codex_persistent_home and not source_home:
+            raise ValueError("A dedicated codex_home is required for persistent Codex sessions")
         if source_home:
             source_auth = Path(source_home).expanduser() / "auth.json"
             if not source_auth.is_file():
                 raise LLMError("codex_auth_file_missing", path=str(source_auth))
+            if self.config.codex_persistent_home:
+                return str(source_auth.parent.resolve())
             destination_auth = destination / "auth.json"
             destination_auth.write_bytes(source_auth.read_bytes())
             destination_auth.chmod(0o600)
@@ -113,6 +117,20 @@ class CodexCLIProvider:
             "-c",
             'shell_environment_policy.inherit="none"',
         ]
+        if self.config.codex_persistent_home:
+            # Mira supplies the source and schemas. A PR must never need shell
+            # access to the server, other repositories, or the App private key.
+            cmd.extend(
+                [
+                    "--no-subagents",
+                    "--disable",
+                    "shell_tool",
+                    "--disable",
+                    "unified_exec",
+                    "-c",
+                    'web_search="disabled"',
+                ]
+            )
         if self.config.reasoning_effort and self.config.reasoning_effort != "off":
             cmd.extend(["-c", f'model_reasoning_effort="{self.config.reasoning_effort}"'])
         if self.config.model not in {"", "default", "codex-default"}:

@@ -47,6 +47,8 @@ class LLMConfig(BaseModel):
     # Optional per-purpose overrides. Fall back to `model` if not set.
     indexing_model: str | None = None
     review_model: str | None = None
+    # Optional independent evidence grader, using the same provider as the reviewer.
+    critique_model: str | None = None
     # Optional dedicated model for the security review pass. Falls back to
     # `review_model`, then `model` — deliberately never to `indexing_model`:
     # the security sweep is the highest-stakes pass and must not silently
@@ -99,6 +101,8 @@ class LLMConfig(BaseModel):
     # CODEX_HOME/auth.json from `codex login`; Mira does not need an OpenAI API key.
     codex_command: str = "codex"
     codex_home: str | None = None
+    # Dedicated writable login, so the CLI can persist rotating OAuth credentials.
+    codex_persistent_home: bool = False
     codex_sandbox: Literal["read-only"] = "read-only"
     codex_timeout_seconds: int = Field(default=900, gt=0)
 
@@ -467,6 +471,8 @@ _DEPLOYMENT_ONLY_LLM_KEYS = frozenset(
         "include_author_metadata",
         "codex_command",
         "codex_home",
+        "codex_persistent_home",
+        "critique_model",
         "codex_sandbox",
         "codex_timeout_seconds",
     }
