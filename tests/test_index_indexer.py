@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import sys
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import httpx
 import pytest
@@ -674,3 +674,31 @@ class TestIndexConventionsCacheMiss:
         owner, repo, extracted = app_db.set_repo_conventions.call_args.args
         assert (owner, repo) == ("o", "r")
         assert "bare excepts" in extracted
+
+    async def test_repository_is_fully_read_before_the_first_model_call(self, tmp_path):
+        """Model calls can outlast the token that the fetcher was built with."""
+        fetcher = _FakeFetcher(
+            tree=["AGENTS.md", "src/main.py"],
+            contents={
+                "AGENTS.md": "# Team rules\n\n- Always flag bare excepts.\n",
+                "src/main.py": "def add(a, b):\n    return a + b\n" + "# helper\n" * 100,
+            },
+        )
+        rules_at_model_calls = []
+
+        async def complete(*args, **kwargs):
+            rules_at_model_calls.append(app_db.set_repo_conventions.called)
+            return json.dumps({"files": [{"path": "src/main.py", "summary": "Adds."}]})
+
+        llm = MagicMock()
+        llm.complete = complete
+        store = IndexStore(str(tmp_path / "index.db"))
+        try:
+            with patch("mira.dashboard.api._app_db") as app_db:
+                await index_repo(
+                    "o", "r", config=MiraConfig(), store=store, llm=llm, fetcher=fetcher
+                )
+        finally:
+            store.close()
+
+        assert rules_at_model_calls and all(rules_at_model_calls)

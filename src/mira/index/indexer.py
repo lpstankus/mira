@@ -581,6 +581,56 @@ async def _index_repo(
                 )
             )
 
+    # Finish every repository read before the model calls. Summarizing a large
+    # repo can take longer than the one hour a GitHub installation token lasts.
+
+    # ── Package manifest pass (no LLM calls — pure parsers) ──
+    # Fetches known manifest files (package.json, requirements.txt, etc.) and
+    # records each declared dependency. Reuses the tarball cache when we
+    # already have it so manifests don't trigger their own fetch loop.
+    try:
+        await _index_manifests(
+            owner,
+            repo,
+            fetcher,
+            branch,
+            store,
+            tree_paths,
+            fetch_sem,
+            cached_contents=tarball,
+            run=run,
+        )
+    except IndexingSuperseded:
+        raise
+    except Exception as exc:
+        if run.needs_reconciliation:
+            raise
+        logger.warning("Manifest indexing failed for %s/%s: %s", owner, repo, exc)
+
+    # ── Conventions pass (no LLM calls — pure file reads) ──
+    # Pull CONTRIBUTING.md / AGENTS.md / STYLE.md from the tarball cache and
+    # extract team-specific coding rules. Stored on the repos row so the
+    # review prompt can inject them.
+    try:
+        await _index_conventions(
+            owner,
+            repo,
+            fetcher,
+            branch,
+            tree_paths,
+            fetch_sem,
+            tarball,
+            store=store,
+            run=run,
+            platform=platform,
+        )
+    except IndexingSuperseded:
+        raise
+    except Exception as exc:
+        if run.needs_reconciliation:
+            raise
+        logger.warning("Conventions indexing failed for %s/%s: %s", owner, repo, exc)
+
     # Batch summarize. The previous `for batch in batches: await ...` pattern
     # was serial — `_summarize_batch`'s internal semaphore allowed N
     # concurrent calls, but only one batch was ever in flight at a time, so
@@ -644,53 +694,6 @@ async def _index_repo(
             repo,
         )
         raise IndexingCancelled(indexed_count)
-
-    # ── Package manifest pass (no LLM calls — pure parsers) ──
-    # Fetches known manifest files (package.json, requirements.txt, etc.) and
-    # records each declared dependency. Reuses the tarball cache when we
-    # already have it so manifests don't trigger their own fetch loop.
-    try:
-        await _index_manifests(
-            owner,
-            repo,
-            fetcher,
-            branch,
-            store,
-            tree_paths,
-            fetch_sem,
-            cached_contents=tarball,
-            run=run,
-        )
-    except IndexingSuperseded:
-        raise
-    except Exception as exc:
-        if run.needs_reconciliation:
-            raise
-        logger.warning("Manifest indexing failed for %s/%s: %s", owner, repo, exc)
-
-    # ── Conventions pass (no LLM calls — pure file reads) ──
-    # Pull CONTRIBUTING.md / AGENTS.md / STYLE.md from the tarball cache and
-    # extract team-specific coding rules. Stored on the repos row so the
-    # review prompt can inject them.
-    try:
-        await _index_conventions(
-            owner,
-            repo,
-            fetcher,
-            branch,
-            tree_paths,
-            fetch_sem,
-            tarball,
-            store=store,
-            run=run,
-            platform=platform,
-        )
-    except IndexingSuperseded:
-        raise
-    except Exception as exc:
-        if run.needs_reconciliation:
-            raise
-        logger.warning("Conventions indexing failed for %s/%s: %s", owner, repo, exc)
 
     await _summarize_directories(store, llm, llm_sem, run)
 

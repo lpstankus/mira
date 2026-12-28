@@ -88,8 +88,8 @@ class _Delivery:
 class PersonalQueue:
     """Runs one delivery at a time.
 
-    Mira drops a push that arrives while the same PR is under review, and
-    concurrent Codex processes would compete for the one persistent login.
+    Mira drops a push that arrives while the same PR is under review. Running in
+    order also keeps one delivery's index refresh from racing another's.
     """
 
     def __init__(self, auth: GitHubAppAuth, bot: str) -> None:

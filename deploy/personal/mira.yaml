@@ -10,7 +10,7 @@ llm:
   include_author_metadata: false
   codex_timeout_seconds: 900
 index:
-  llm_concurrency: 1
+  llm_concurrency: 6
 review:
   code_context: true
   blast_radius: true
