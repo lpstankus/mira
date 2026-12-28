@@ -10,6 +10,7 @@ background lifespan, and the dashboard + SPA mount.
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import os
 import re
@@ -23,6 +24,8 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
 from mira.platforms.github.auth import GitHubAppAuth
+from mira.platforms.github.personal import author_id
+from mira.platforms.github.personal_queue import PersonalQueue
 from mira.platforms.github.webhook import (
     _verify_signature,
     backfill_missing_indexes,
@@ -30,6 +33,10 @@ from mira.platforms.github.webhook import (
 )
 
 logger = logging.getLogger(__name__)
+
+# GitHub's own delivery limits. Anything beyond them is not GitHub.
+_MAX_GITHUB_PAYLOAD_BYTES = 25 * 1024 * 1024
+_GITHUB_DELIVERY_SECONDS = 10
 
 _SAFE_BOT_NAME = re.compile(r"^[a-zA-Z0-9_-]+$")
 
@@ -45,7 +52,6 @@ def create_app(
     webhook_secret: str | None = None,
     bot_name: str = "miracodeai",
     *,
-    github_poll_seconds: int | None = None,
     gitlab_auth: Any = None,
     gitlab_webhook_secret: str | None = None,
     forgejo_auth: Any = None,
@@ -60,12 +66,18 @@ def create_app(
     if not _SAFE_BOT_NAME.match(bot_name):
         raise ValueError(f"Invalid bot_name {bot_name!r}: must match [a-zA-Z0-9_-]+")
 
+    personal_queue = (
+        PersonalQueue(app_auth, bot_name)
+        if app_auth is not None and author_id() is not None
+        else None
+    )
+
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         # Backfill is a GitHub-installation concept; skip it on GitLab-only.
         backfill_task = (
             asyncio.create_task(backfill_missing_indexes(app_auth))
-            if app_auth is not None and github_poll_seconds is None
+            if app_auth is not None
             else None
         )
         if backfill_task is not None:
@@ -128,19 +140,13 @@ def create_app(
             )
         )
 
-        poll_task = None
-        if github_poll_seconds and app_auth:
-            from mira.platforms.github.poll import run_forever
-            from mira.platforms.github.webhook import _reconcile_repo_statuses
-
-            _reconcile_repo_statuses()
-            poll_task = asyncio.create_task(run_forever(app_auth, bot_name, github_poll_seconds))
+        queue_task = asyncio.create_task(personal_queue.run_forever()) if personal_queue else None
 
         yield
-        if poll_task:
-            poll_task.cancel()
+        if queue_task is not None:
+            queue_task.cancel()
             with suppress(asyncio.CancelledError):
-                await poll_task
+                await queue_task
         if backfill_task is not None and not backfill_task.done():
             backfill_task.cancel()
         if forgejo_auth is not None and not fj_task.done():
@@ -151,6 +157,7 @@ def create_app(
             vuln_task.cancel()
 
     app = FastAPI(title="Mira", lifespan=lifespan)
+    app.state.personal_queue = personal_queue
 
     @app.get("/health")
     async def health() -> dict[str, str]:
@@ -178,7 +185,16 @@ def create_app(
     async def github_webhook(request: Request, background_tasks: BackgroundTasks) -> Response:
         if app_auth is None or webhook_secret is None:
             raise HTTPException(status_code=404)
-        payload_bytes = await request.body()
+        body = bytearray()
+        try:
+            async with asyncio.timeout(_GITHUB_DELIVERY_SECONDS):
+                async for chunk in request.stream():
+                    body += chunk
+                    if len(body) > _MAX_GITHUB_PAYLOAD_BYTES:
+                        raise HTTPException(status_code=413)
+        except TimeoutError:
+            raise HTTPException(status_code=408) from None
+        payload_bytes = bytes(body)
         signature = request.headers.get("X-Hub-Signature-256", "")
         if not _verify_signature(payload_bytes, signature, webhook_secret):
             return Response(
@@ -187,15 +203,18 @@ def create_app(
                 media_type="application/json",
             )
         event = request.headers.get("X-GitHub-Event", "")
-        payload: dict[str, Any] = await request.json()
+        payload: dict[str, Any] = json.loads(payload_bytes)
+        work = background_tasks if personal_queue is None else BackgroundTasks()
         status = await dispatch_github_event(
             event,
             payload,
             app_auth,
             bot_name,
-            background_tasks,
+            work,
             delivery_id=request.headers.get("X-GitHub-Delivery", ""),
         )
+        if personal_queue is not None:
+            personal_queue.accept(payload, work, background_tasks)
         return _json_status(status)
 
     if gitlab_auth is not None and gitlab_webhook_secret is not None:

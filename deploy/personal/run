@@ -18,8 +18,21 @@ case ${1:-} in
     exec curl -fsS http://127.0.0.1:8742/health
     ;;
   stop)
-    docker stop "$name"
+    # Leave an active review time to close its GitHub check.
+    docker stop --time 30 "$name"
     docker rm "$name"
+    ;;
+  funnel)
+    # Funnel opens the whole port, so refuse to expose anything already served there.
+    others=$(tailscale serve status --json |
+      jq -r '.Web // {} | to_entries[] | select(.key | endswith(":443")) | .value.Handlers // {}
+             | keys[] | select(. != "/github/webhook")')
+    if [[ -n $others ]]; then
+      echo "Port 443 already serves these paths, which Funnel would make public:" "$others" >&2
+      exit 1
+    fi
+    exec tailscale funnel --bg --https=443 --set-path=/github/webhook \
+      http://127.0.0.1:8742/github/webhook
     ;;
   start)
     for file in github.env github.pem mira.yaml codex/auth.json; do
@@ -28,17 +41,22 @@ case ${1:-} in
         exit 1
       fi
     done
-    # Validate both IDs before starting a restarting service.
-    grep -Eq '^MIRA_GITHUB_AUTHOR_ID=[1-9][0-9]*$' "$state/github.env"
-    grep -Eq '^MIRA_GITHUB_APP_ID=[1-9][0-9]*$' "$state/github.env"
+    # Validate the credentials before starting a restarting service.
+    for setting in 'MIRA_GITHUB_AUTHOR_ID=[1-9][0-9]*' 'MIRA_GITHUB_APP_ID=[1-9][0-9]*' \
+                   'MIRA_WEBHOOK_SECRET=[^[:space:]]+'; do
+      if ! grep -Eq "^$setting$" "$state/github.env"; then
+        echo "Missing or invalid ${setting%%=*} in $state/github.env. See deploy/personal/README.md." >&2
+        exit 1
+      fi
+    done
     docker run --rm "${common[@]}" --entrypoint codex "$image" login status
     exec docker run -d --name "$name" --init --restart unless-stopped "${common[@]}" \
-      --log-opt max-size=10m --log-opt max-file=3 --publish 127.0.0.1:8742:8000 \
+      --memory 6g --memory-swap 6g --log-opt max-size=10m --log-opt max-file=3 --publish 127.0.0.1:8742:8000 \
       --env-file "$state/github.env" --env MIRA_INDEX_DIR=/data/indexes \
-      --env MIRA_GITHUB_PRIVATE_KEY=@/config/github.pem --env MIRA_GITHUB_POLL_SECONDS=120 \
+      --env MIRA_GITHUB_PRIVATE_KEY=@/config/github.pem \
       --volume "$state/github.pem:/config/github.pem:ro" \
       --volume "$state/mira.yaml:/config/mira.yaml:ro" \
       --volume "$state/indexes:/data/indexes" "$image" --config /config/mira.yaml
     ;;
-  *) echo "Usage: $0 {login|start|status|stop}" >&2; exit 2 ;;
+  *) echo "Usage: $0 {login|funnel|start|status|stop}" >&2; exit 2 ;;
 esac

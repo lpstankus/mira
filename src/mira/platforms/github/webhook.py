@@ -335,6 +335,9 @@ def _schedule_contributor_backfill(
 ) -> None:
     """Kick off a one-time historical contributor backfill for newly added
     repos. Runs in the background, one repo at a time to spare the API budget."""
+    # The crawl covers every contributor, and would spend the API budget reviews need.
+    if author_id() is not None:
+        return
     import asyncio
 
     from mira.platforms.github.contributor_backfill import backfill_repo_contributions
@@ -452,7 +455,8 @@ def verify_signature(payload_bytes: bytes, signature_header: str, secret: str) -
     if not signature_header.startswith("sha256="):
         return False
     expected = hmac.new(secret.encode(), payload_bytes, hashlib.sha256).hexdigest()
-    return hmac.compare_digest(f"sha256={expected}", signature_header)
+    # Bytes, because comparing a non-ASCII header as text raises instead of failing.
+    return hmac.compare_digest(f"sha256={expected}".encode(), signature_header.encode())
 
 
 # Historical name, kept for the existing server wiring and tests.

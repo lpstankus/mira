@@ -1,4 +1,4 @@
-"""Create a private, polling-only GitHub App using GitHub's manifest flow."""
+"""Create a private GitHub App that delivers webhooks to this host, using GitHub's manifest flow."""
 
 from __future__ import annotations
 
@@ -18,18 +18,35 @@ from urllib.request import Request, urlopen
 ORIGIN = "http://127.0.0.1:8976"
 
 
-def manifest() -> dict:
+def webhook_url() -> str:
+    status = json.loads(subprocess.check_output(["tailscale", "status", "--json"], text=True))
+    host = (status.get("Self") or {}).get("DNSName", "").rstrip(".")
+    if status.get("BackendState") != "Running" or not host.endswith(".ts.net"):
+        raise SystemExit("Connect this host to Tailscale with MagicDNS first")
+    return f"https://{host}/github/webhook"
+
+
+def manifest(webhook: str) -> dict:
     return {
         "name": f"Mira Reviews {secrets.token_hex(4)}",
         "url": "https://github.com/miracodeai/mira",
         "redirect_url": f"{ORIGIN}/callback",
         "public": False,
-        "hook_attributes": {"active": False},
+        "hook_attributes": {"url": webhook, "active": True},
+        # GitHub always sends installation events. Pushes are left out because
+        # the index is refreshed before each review.
+        "default_events": [
+            "pull_request",
+            "issue_comment",
+            "pull_request_review_comment",
+            "repository",
+        ],
         "default_permissions": {
             "contents": "read",
             "pull_requests": "write",
             "checks": "write",
             "issues": "read",
+            "metadata": "read",
         },
     }
 
@@ -47,11 +64,12 @@ def main() -> None:
     env = root / "github.env"
     if key.exists() or env.exists():
         parser.error("An App is already configured. Existing credentials were left untouched.")
+    webhook = webhook_url()
     author = int(subprocess.check_output(["gh", "api", "user", "--jq", ".id"], text=True))
     state = secrets.token_hex(32)
     owner = f"/organizations/{args.org}" if args.org else ""
     action = f"https://github.com{owner}/settings/apps/new?state={state}"
-    value = html.escape(json.dumps(manifest()))
+    value = html.escape(json.dumps(manifest(webhook)))
     done = False
 
     class Handler(BaseHTTPRequestHandler):
@@ -89,7 +107,11 @@ def main() -> None:
             with key.open("x") as file:
                 file.write(app["pem"])
             with env.open("x") as file:
-                file.write(f"MIRA_GITHUB_APP_ID={int(app['id'])}\nMIRA_GITHUB_AUTHOR_ID={author}\n")
+                file.write(
+                    f"MIRA_GITHUB_APP_ID={int(app['id'])}\n"
+                    f"MIRA_GITHUB_AUTHOR_ID={author}\n"
+                    f"MIRA_WEBHOOK_SECRET={app['webhook_secret']}\n"
+                )
             done = True
             install = f"https://github.com/apps/{app['slug']}/installations/new"
             print(f"Install on selected repositories at {install}", flush=True)  # noqa: T201
@@ -99,6 +121,7 @@ def main() -> None:
             self.end_headers()
 
     with HTTPServer(("127.0.0.1", 8976), Handler) as server:
+        print(f"GitHub will deliver to {webhook}", flush=True)  # noqa: T201
         print(f"Review author ID {author}. Open {ORIGIN}/{state}", flush=True)  # noqa: T201
         end = time.monotonic() + 600
         while not done and time.monotonic() < end:
