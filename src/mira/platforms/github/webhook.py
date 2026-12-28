@@ -22,6 +22,7 @@ from mira.platforms.base_branch_policy import base_branch_is_filtered_for_repo
 from mira.platforms.command_policy import is_command_allowed
 from mira.platforms.fetch import make_fetcher
 from mira.platforms.github.auth import GitHubAppAuth
+from mira.platforms.github.personal import OutsidePolicy, allow_event, author_id
 from mira.platforms.handlers import (
     _PAUSE_KEYWORDS,
     _REJECT_KEYWORDS,
@@ -471,6 +472,8 @@ async def dispatch_github_event(
     Mirrors ``dispatch_gitlab_event`` — self-authored events are ignored to
     avoid review loops.
     """
+    if not allow_event(event, payload):
+        return "ignored"
     on_skip = skip_recorder(background_tasks, "github", event, payload, delivery_id)
     action = payload.get("action", "")
     cfg = load_config()
@@ -501,7 +504,9 @@ async def dispatch_github_event(
         background_tasks.add_task(handle_pr_merged, payload, app_auth, bot_name)
         return "processing"
 
-    if event == "pull_request" and action in _PR_ACTIONS:
+    if event == "pull_request" and (
+        action in _PR_ACTIONS or (action == "ready_for_review" and author_id() is not None)
+    ):
         sender = payload.get("sender", {}).get("login", "")
         if sender == f"{bot_name}[bot]":
             logger.debug("Ignoring pull_request event from self (%s)", sender)
@@ -575,6 +580,20 @@ async def dispatch_github_event(
             return "ignored"
         names = mention_names(bot_name, await app_auth.get_bot_identity())
         if "pull_request" in payload.get("issue", {}) and has_mention(comment_body, names):
+            if author_id() is not None:
+                # Issue comments lack head/base details. Verify them before
+                # queuing even a help, pause, or free-form command.
+                repo_info = payload["repository"]
+                provider = create_provider(
+                    "github",
+                    partial(app_auth.get_installation_token, payload["installation"]["id"]),
+                )
+                try:
+                    await provider.get_pr_info(
+                        f"https://github.com/{repo_info['full_name']}/pull/{payload['issue']['number']}"
+                    )
+                except OutsidePolicy:
+                    return "ignored"
             cmd_word = command_after_mention(comment_body, names)
             if cmd_word in _PAUSE_KEYWORDS | _RESUME_KEYWORDS:
                 background_tasks.add_task(

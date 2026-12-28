@@ -27,6 +27,7 @@ from mira.models import (
     ReviewResult,
     UnresolvedThread,
 )
+from mira.platforms.github.personal import OutsidePolicy, author_id, eligible_pr, owned_by
 from mira.providers.base import CHECK_RUN_NAME, BaseProvider, CheckConclusion
 
 # Shared comment-formatting helpers (re-exported for back-compat — callers and
@@ -232,6 +233,11 @@ class GitHubProvider(BaseProvider):
         def _fetch() -> PRInfo:
             gh_repo = gh.get_repo(f"{owner}/{repo}")
             pr = gh_repo.get_pull(number)
+            expected = author_id()
+            if expected is not None and (
+                pr.state != "open" or not eligible_pr(pr.raw_data, gh_repo.id, expected)
+            ):
+                raise OutsidePolicy("PR outside the deployment's GitHub author policy")
             user = pr.user
             return PRInfo(
                 title=pr.title or "",
@@ -1349,7 +1355,10 @@ class GitHubProvider(BaseProvider):
             gh_repo = gh.get_repo(f"{pr_info.owner}/{pr_info.repo}")
             pr = gh_repo.get_pull(pr_info.number)
             results: list[HumanReviewComment] = []
+            expected = author_id()
             for c in pr.get_review_comments():
+                if expected is not None and not owned_by(c.raw_data.get("user"), expected):
+                    continue
                 author = c.user.login if c.user else ""
                 if _normalize_login(author) == bot_norm:
                     continue

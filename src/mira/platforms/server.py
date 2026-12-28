@@ -45,6 +45,7 @@ def create_app(
     webhook_secret: str | None = None,
     bot_name: str = "miracodeai",
     *,
+    github_poll_seconds: int | None = None,
     gitlab_auth: Any = None,
     gitlab_webhook_secret: str | None = None,
     forgejo_auth: Any = None,
@@ -64,7 +65,7 @@ def create_app(
         # Backfill is a GitHub-installation concept; skip it on GitLab-only.
         backfill_task = (
             asyncio.create_task(backfill_missing_indexes(app_auth))
-            if app_auth is not None
+            if app_auth is not None and github_poll_seconds is None
             else None
         )
         if backfill_task is not None:
@@ -127,7 +128,19 @@ def create_app(
             )
         )
 
+        poll_task = None
+        if github_poll_seconds and app_auth:
+            from mira.platforms.github.poll import run_forever
+            from mira.platforms.github.webhook import _reconcile_repo_statuses
+
+            _reconcile_repo_statuses()
+            poll_task = asyncio.create_task(run_forever(app_auth, bot_name, github_poll_seconds))
+
         yield
+        if poll_task:
+            poll_task.cancel()
+            with suppress(asyncio.CancelledError):
+                await poll_task
         if backfill_task is not None and not backfill_task.done():
             backfill_task.cancel()
         if forgejo_auth is not None and not fj_task.done():

@@ -288,6 +288,12 @@ def review(
     help="PEM contents or @path/to/key.pem",
 )
 @click.option(
+    "--github-poll-seconds",
+    envvar="MIRA_GITHUB_POLL_SECONDS",
+    type=click.IntRange(min=30),
+    help="Poll GitHub App installations instead of accepting webhooks (requires MIRA_GITHUB_AUTHOR_ID).",
+)
+@click.option(
     "--webhook-secret",
     envvar="MIRA_WEBHOOK_SECRET",
     default=None,
@@ -374,6 +380,7 @@ def serve(
     app_id: str | None,
     private_key: str | None,
     webhook_secret: str | None,
+    github_poll_seconds: int | None,
     gitlab_token: str | None,
     gitlab_webhook_secret: str | None,
     gitlab_base_url: str | None,
@@ -417,7 +424,17 @@ def serve(
         except Exception as exc:
             raise click.ClickException(f"Invalid --config file: {exc}") from exc
 
-    github_configured = bool(app_id and private_key and webhook_secret)
+    from mira.platforms.github.personal import author_id
+
+    try:
+        expected = author_id()
+    except MiraError as exc:
+        raise click.ClickException(str(exc)) from exc
+    if github_poll_seconds and not (app_id and private_key and expected and not webhook_secret):
+        raise click.ClickException(
+            "GitHub polling requires App credentials, MIRA_GITHUB_AUTHOR_ID and no webhook secret"
+        )
+    github_configured = bool(app_id and private_key and (webhook_secret or github_poll_seconds))
     gitlab_configured = bool(gitlab_token and gitlab_webhook_secret)
     forgejo_configured = bool(forgejo_token and forgejo_webhook_secret)
     bitbucket_configured = bool(bitbucket_token and bitbucket_webhook_secret)
@@ -491,6 +508,7 @@ def serve(
     app = create_app(
         app_auth=app_auth,
         webhook_secret=webhook_secret,
+        github_poll_seconds=github_poll_seconds,
         bot_name=bot_name,
         gitlab_auth=gitlab_auth,
         gitlab_webhook_secret=gitlab_webhook_secret,
